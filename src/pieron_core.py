@@ -12,27 +12,16 @@ def to_rgb(decoded_img):
 
 def preprocess(decoded_img):
     h, w = decoded_img.shape[:2]
-    small = cv2.resize(decoded_img, (w // 4, h // 4), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(decoded_img, cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(gray, (w // 4, h // 4), interpolation=cv2.INTER_AREA)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
     bg = cv2.morphologyEx(small, cv2.MORPH_CLOSE, k)
     bg = cv2.resize(bg, (w, h), interpolation=cv2.INTER_LINEAR)
 
-    return cv2.divide(decoded_img, bg, scale=255)
-
-
-def split_colors(norm, s_min=70, v_min=40, v_black=110):
-    H, S, V = cv2.split(cv2.cvtColor(norm, cv2.COLOR_BGR2HSV))
-
-    colored = (S > s_min) & (V > v_min)
-    red   = colored & ((H < 10) | (H > 170))
-    blue  = colored & (H > 95) & (H < 135)
-    black = (V < v_black) & ~colored
-
-    to_u8 = lambda m: m.astype(np.uint8) * 255
-    return to_u8(red), to_u8(blue), to_u8(black)
+    return cv2.divide(gray, bg, scale=255)
 
 def binarize_ink(norm, strong_k=0.8, weak_k=1.05, close_size=5):
-    g = cv2.GaussianBlur(cv2.cvtColor(norm, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+    g = cv2.GaussianBlur(norm, (3, 3), 0)
     t, _ = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
     # Hiszterézises küszöbölés: erős és gyenge maszkok meghatározása az Otsu küszöb alapján
@@ -51,11 +40,6 @@ def binarize_ink(norm, strong_k=0.8, weak_k=1.05, close_size=5):
 
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_size, close_size))
     return cv2.morphologyEx(ink, cv2.MORPH_CLOSE, k)
-
-def printed_layer(ink, red, blue, dilate=3):
-    # A tintamaszkból kivágjuk a színes toll nyomát
-    col = cv2.dilate(cv2.bitwise_or(red, blue), np.ones((dilate, dilate), np.uint8))
-    return cv2.bitwise_and(ink, cv2.bitwise_not(col))
 
 
 def find_symbols(printed):
@@ -156,11 +140,9 @@ def to_working(img, long_side=2576):
 def detect_grid(decoded_img):
     img, s = to_working(decoded_img)
     norm = preprocess(img)
-    red, blue, black = split_colors(norm)
     ink = binarize_ink(norm)
-    printed = printed_layer(ink, red, blue)
 
-    ids, pts, st, s0 = find_symbols(printed)
+    ids, pts, st, s0 = find_symbols(ink)
     logging.debug("Szimbólumjelöltek: %d, s0=%s", len(pts), s0)
     if s0 is None or len(pts) < 100:
         return None
@@ -168,10 +150,14 @@ def detect_grid(decoded_img):
     cells, n_full = fit_grid(pts[m], pitch)
     if cells.shape[0] != 20 or n_full < 5:      # nem 20 sor vagy kevés teljes sor
         return None
-    return dict(img=img, norm=norm, red=red, blue=blue, ink=ink,
+    return dict(img=img, 
+                norm=norm, 
+                ink=ink,
                 cells=cells / s,
                 cells_work=cells,
-                scale=s, pitch=pitch / s, n_full=n_full,
+                scale=s, 
+                pitch=pitch / s, 
+                n_full=n_full,
                 symbol_px_orig=s0 / s)    # szimbólumméret az eredeti képen (minőségi kapuhoz)
 
 def draw_grid(img, cells, r=3):
