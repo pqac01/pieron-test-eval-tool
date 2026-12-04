@@ -15,13 +15,14 @@ uploaded = sb.file_uploader("Kép feltöltése (JPG/PNG)", type=["jpg", "jpeg", 
 targets = sb.multiselect("Célszimbólumok (a szár iránya)", core.NAMES, default=core.DEFAULT_TARGETS,
                          format_func=lambda k: f"{k}  {LABELS[k]}")
 group = sb.selectbox("Vizsgálati csoport (szintértékek)", list(core.NORMS))
+faint = sb.toggle("Halvány jelölés mód", help="Halvány ceruzás áthúzásokhoz: az áthúzás-felismerés előtt.")
 strike_thr = sb.slider("Áthúzás küszöb", 0.02, 0.5, 0.1, 0.01,
                        help="A négyzet területének mekkora részét kell áthúzó vonalnak fednie.")
 
 
 @st.cache_data(show_spinner="Feldolgozás...")
-def run(data):
-    return core.analyze(core.decode(data))
+def run(data, faint):
+    return core.analyze(core.decode(data), faint)
 
 
 def show(img, caption=None):
@@ -32,7 +33,7 @@ if uploaded is None:
     st.info("Tölts fel egy kitöltött Pieron-tesztlapról készült fényképet vagy szkennelt képet.")
     st.stop()
 
-res = run(uploaded.getvalue())
+res = run(uploaded.getvalue(), faint)
 if res is None:
     st.error("A 20×20-as rács nem található a képen.")
     show(core.decode(uploaded.getvalue()), "Eredeti kép")

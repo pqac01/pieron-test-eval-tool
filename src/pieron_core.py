@@ -21,8 +21,6 @@ def to_rgb(img):
     return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
 
-
-
 def darkness(img):
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     small = cv2.resize(g, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
@@ -68,13 +66,9 @@ def normalize(img, probe_side=1600):
     return work, s
 
 
-
-
 def find_squares(dark, thr=0.5):
     pts, _ = local_max(square_map(dark, BODY), BODY, thr)
     return pts
-
-
 
 
 def lattice_axes(pts):
@@ -129,8 +123,6 @@ def fit_lattice(pts, tol=0.3):
     return dict(H=H, cols=cols, rows=rows)
 
 
-
-
 def rectify(img, lattice):
     H, cols, rows = lattice["H"], lattice["cols"], lattice["rows"]
     a0, b0 = cols[0], rows[0]
@@ -144,9 +136,6 @@ def rectify(img, lattice):
     return rect, centers
 
 
-def refine_centers(dark_rect, centers, search=6):
-    r = square_map(dark_rect, BODY)
-    out = np.zeros(centers.shape, int)
 def best_in_window(r, centers, search):
     pos, val = np.zeros(centers.shape, int), np.zeros(centers.shape[:2])
     for i, j in np.ndindex(centers.shape[:2]):
@@ -157,6 +146,7 @@ def best_in_window(r, centers, search):
         pos[i, j], val[i, j] = (x0 + dx, y0 + dy), win[dy, dx]
     return pos, val
 
+def measure_body(dark_rect, centers, search=6):
     return max(range(BODY - 4, BODY + 3),
                key=lambda b: best_in_window(square_map(dark_rect, b), centers, search)[1].mean())
 
@@ -171,8 +161,6 @@ def cut_cells(img, centers):
     return np.array([[pad[y:y + PATCH, x:x + PATCH] for x, y in row] for row in centers])
 
 
-
-
 def line_kernel(deg, length):
     k = np.zeros((length, length), np.uint8)
     r = (length - 1) / 2
@@ -181,7 +169,9 @@ def line_kernel(deg, length):
     return k
 
 
-def strike_layer(dark_rect, length=1.1, ink_factor=0.6):
+def strike_layer(dark_rect, faint=False, length=1.1, ink_factor=0.6):
+    if faint:
+        dark_rect = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(dark_rect)
     thr, _ = cv2.threshold(dark_rect, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     thr *= ink_factor
     ink = cv2.morphologyEx(((dark_rect > thr) * 255).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
@@ -191,11 +181,8 @@ def strike_layer(dark_rect, length=1.1, ink_factor=0.6):
 
 
 def strike_scores(line_cells):
-    """Cellánként: a négyzet területének mekkora részét fedi áthúzó vonal (0..1)."""
     c, h = PATCH // 2, BODY // 2
     return (line_cells[:, :, c - h:c + h, c - h:c + h] > 0).mean(axis=(2, 3))
-
-
 
 
 def symbol_templates(body):
@@ -215,7 +202,7 @@ def symbol_templates(body):
 def classify(cells, line_cells, body):
     x = np.array([cv2.GaussianBlur(c, (0, 0), 1.5) for c in cells.reshape(-1, PATCH, PATCH).astype(np.float32)])
     w = (line_cells.reshape(-1, PATCH, PATCH) == 0).astype(np.float32)
-    x, w, t = x[:, None], w[:, None], symbol_templates(body)[None]      # (400,1,P,P), (400,1,P,P), (1,8,P,P)
+    x, w, t = x[:, None], w[:, None], symbol_templates(body)[None]
 
     def centered(a):    
         return a - (a * w).sum((2, 3), keepdims=True) / w.sum((2, 3), keepdims=True)
@@ -229,9 +216,10 @@ def classify(cells, line_cells, body):
 NORMS = {
     "Általános iskola":            {"n": [158, 200, 295, 375], "T%": [90.3, 95.7, 98.5, 99.4]},
     "Gimnázium":                   {"n": [200, 255, 344, 395], "T%": [93.5, 97.0, 98.9, 99.6]},
+    "Felnőtt": {"n": [177, 213, 260, 322], "T%": [88.2, 93.7, 96.2, 97.7]},
 }
 CATEGORIES = ["I.", "II.", "III.", "IV.", "V."]
-TARGETS_PER_ROW = 10        # a szabványos lap minden sorában ennyi célszimbólum van
+TARGETS_PER_ROW = 10
 
 
 def category(value, upper):
@@ -260,10 +248,7 @@ def evaluate(labels, struck, targets, group=None):
                 bad_rows=bad_rows, targets_per_row=is_target.sum(axis=1),
                 hit=hit, wrong_mask=wrong, miss_mask=miss, done=done, is_target=is_target)
 
-
-
-
-def analyze(img):
+def analyze(img, faint=False):
     work, scale = normalize(img)
     dark = darkness(work)
     squares = find_squares(dark)
@@ -274,7 +259,7 @@ def analyze(img):
     dark_rect = darkness(rect)
     body = measure_body(dark_rect, centers)
     centers = refine_centers(dark_rect, centers, body)
-    lines = strike_layer(dark_rect)
+    lines = strike_layer(dark_rect, faint)
     line_cells = cut_cells(lines, centers)
     labels, scores = classify(cut_cells(dark_rect, centers), line_cells, body)
     return dict(work=work, dark=dark, squares=squares, lattice=lattice, rect=rect, centers=centers, body=body,
@@ -304,7 +289,7 @@ def draw_overlay(rect, centers, labels, res):
         x0, y0 = centers[i, 0] - h - 5
         x1, y1 = centers[i, -1] + h + 5
         cv2.rectangle(vis, (int(x0), int(y0)), (int(x1), int(y1)), ORANGE, 2)
-    for i, j in np.ndindex(N_ROWS, N_COLS):     # a szimbólum felismert típusa kis betűkkel
+    for i, j in np.ndindex(N_ROWS, N_COLS):
         x, y = centers[i, j]
         cv2.putText(vis, NAMES[labels[i, j]], (x - h, y + h + 11), cv2.FONT_HERSHEY_SIMPLEX, 0.33,
                     (200, 60, 0) if res["is_target"][i, j] else GRAY, 1, cv2.LINE_AA)
