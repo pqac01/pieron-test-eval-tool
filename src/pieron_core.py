@@ -147,13 +147,22 @@ def rectify(img, lattice):
 def refine_centers(dark_rect, centers, search=6):
     r = square_map(dark_rect, BODY)
     out = np.zeros(centers.shape, int)
+def best_in_window(r, centers, search):
+    pos, val = np.zeros(centers.shape, int), np.zeros(centers.shape[:2])
     for i, j in np.ndindex(centers.shape[:2]):
         x, y = np.round(centers[i, j]).astype(int)
         x0, y0 = max(x - search, 0), max(y - search, 0)
         win = r[y0:y + search + 1, x0:x + search + 1]
         dy, dx = np.unravel_index(win.argmax(), win.shape)
-        out[i, j] = x0 + dx, y0 + dy
-    return out
+        pos[i, j], val[i, j] = (x0 + dx, y0 + dy), win[dy, dx]
+    return pos, val
+
+    return max(range(BODY - 4, BODY + 3),
+               key=lambda b: best_in_window(square_map(dark_rect, b), centers, search)[1].mean())
+
+
+def refine_centers(dark_rect, centers, body, search=6):
+    return best_in_window(square_map(dark_rect, body), centers, search)[0]
 
 
 def cut_cells(img, centers):
@@ -189,24 +198,24 @@ def strike_scores(line_cells):
 
 
 
-def symbol_templates():
-    c, t = np.array([PATCH // 2, PATCH // 2]), round(0.18 * BODY)
-    half = (BODY - t) / 2
+def symbol_templates(body):
+    c, t = np.array([PATCH // 2, PATCH // 2]), round(0.18 * body)
+    half = (body - t) / 2
     out = []
     for d in map(np.array, SYMBOLS.values()):
         tpl = np.zeros((PATCH, PATCH), np.float32)
         cv2.rectangle(tpl, tuple(np.round(c - half).astype(int)), tuple(np.round(c + half).astype(int)), 1.0, t)
         start = c + d * half
-        end = start + d * (0.39 if d.all() else 0.51) * BODY
+        end = start + d * (0.39 if d.all() else 0.51) * body
         cv2.line(tpl, tuple(np.round(start).astype(int)), tuple(np.round(end).astype(int)), 1.0, t)
         out.append(cv2.GaussianBlur(tpl, (0, 0), 1.5))
     return np.array(out)
 
 
-def classify(cells, line_cells):
+def classify(cells, line_cells, body):
     x = np.array([cv2.GaussianBlur(c, (0, 0), 1.5) for c in cells.reshape(-1, PATCH, PATCH).astype(np.float32)])
     w = (line_cells.reshape(-1, PATCH, PATCH) == 0).astype(np.float32)
-    x, w, t = x[:, None], w[:, None], symbol_templates()[None]      
+    x, w, t = x[:, None], w[:, None], symbol_templates(body)[None]      # (400,1,P,P), (400,1,P,P), (1,8,P,P)
 
     def centered(a):    
         return a - (a * w).sum((2, 3), keepdims=True) / w.sum((2, 3), keepdims=True)
@@ -217,17 +226,38 @@ def classify(cells, line_cells):
     return score.argmax(axis=2), score
 
 
+NORMS = {
+    "Általános iskola":            {"n": [158, 200, 295, 375], "T%": [90.3, 95.7, 98.5, 99.4]},
+    "Gimnázium":                   {"n": [200, 255, 344, 395], "T%": [93.5, 97.0, 98.9, 99.6]},
+}
+CATEGORIES = ["I.", "II.", "III.", "IV.", "V."]
+TARGETS_PER_ROW = 10        # a szabványos lap minden sorában ennyi célszimbólum van
 
 
-def evaluate(labels, struck, targets):
+def category(value, upper):
+    return CATEGORIES[int(np.searchsorted(upper, value, side="left"))]
+
+
+def evaluate(labels, struck, targets, group=None):
     is_target = np.isin(labels, [NAMES.index(t) for t in targets])
     marked = np.flatnonzero(struck.ravel())
     n = marked[-1] + 1 if len(marked) else 0
     done = (np.arange(N_ROWS * N_COLS) < n).reshape(N_ROWS, N_COLS)
     hit, wrong, miss = is_target & struck, ~is_target & struck, is_target & ~struck & done
     errors = int(wrong.sum() + miss.sum())
+    accuracy = 100 * (n - errors) / n if n else 0.0
+
+    n_cat = t_cat = None
+    if group and n:
+        n_cat, t_cat = category(n, NORMS[group]["n"]), category(round(accuracy, 1), NORMS[group]["T%"])
+    bad_rows = []
+    if set(targets) == set(DEFAULT_TARGETS):
+        counts = is_target.sum(axis=1)
+        bad_rows = [i for i in range(N_ROWS) if done[i].any() and counts[i] != TARGETS_PER_ROW]
+
     return dict(n=int(n), hits=int(hit.sum()), wrong=int(wrong.sum()), missed=int(miss.sum()),
-                errors=errors, accuracy=100 * (n - errors) / n if n else 0.0,
+                errors=errors, accuracy=accuracy, n_category=n_cat, accuracy_category=t_cat,
+                bad_rows=bad_rows, targets_per_row=is_target.sum(axis=1),
                 hit=hit, wrong_mask=wrong, miss_mask=miss, done=done, is_target=is_target)
 
 
@@ -242,15 +272,16 @@ def analyze(img):
         return None
     rect, centers = rectify(work, lattice)
     dark_rect = darkness(rect)
-    centers = refine_centers(dark_rect, centers)
+    body = measure_body(dark_rect, centers)
+    centers = refine_centers(dark_rect, centers, body)
     lines = strike_layer(dark_rect)
     line_cells = cut_cells(lines, centers)
-    labels, scores = classify(cut_cells(dark_rect, centers), line_cells)
-    return dict(work=work, dark=dark, squares=squares, lattice=lattice, rect=rect, centers=centers,
+    labels, scores = classify(cut_cells(dark_rect, centers), line_cells, body)
+    return dict(work=work, dark=dark, squares=squares, lattice=lattice, rect=rect, centers=centers, body=body,
                 lines=lines, strike=strike_scores(line_cells), labels=labels, scores=scores)
 
 
-GREEN, RED, YELLOW, GRAY = (40, 170, 40), (40, 40, 220), (0, 200, 240), (170, 170, 170)
+GREEN, RED, YELLOW, GRAY, ORANGE = (40, 170, 40), (40, 40, 220), (0, 200, 240), (170, 170, 170), (0, 120, 255)
 
 
 def draw_overlay(rect, centers, labels, res):
@@ -269,7 +300,11 @@ def draw_overlay(rect, centers, labels, res):
         else:
             continue
         cv2.rectangle(vis, (x - h, y - h), (x + h, y + h), color, th)
-    for i, j in np.ndindex(N_ROWS, N_COLS):     
+    for i in res["bad_rows"]:
+        x0, y0 = centers[i, 0] - h - 5
+        x1, y1 = centers[i, -1] + h + 5
+        cv2.rectangle(vis, (int(x0), int(y0)), (int(x1), int(y1)), ORANGE, 2)
+    for i, j in np.ndindex(N_ROWS, N_COLS):     # a szimbólum felismert típusa kis betűkkel
         x, y = centers[i, j]
         cv2.putText(vis, NAMES[labels[i, j]], (x - h, y + h + 11), cv2.FONT_HERSHEY_SIMPLEX, 0.33,
                     (200, 60, 0) if res["is_target"][i, j] else GRAY, 1, cv2.LINE_AA)

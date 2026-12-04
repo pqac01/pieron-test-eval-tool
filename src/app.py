@@ -14,6 +14,7 @@ sb = st.sidebar
 uploaded = sb.file_uploader("Kép feltöltése (JPG/PNG)", type=["jpg", "jpeg", "png"])
 targets = sb.multiselect("Célszimbólumok (a szár iránya)", core.NAMES, default=core.DEFAULT_TARGETS,
                          format_func=lambda k: f"{k}  {LABELS[k]}")
+group = sb.selectbox("Vizsgálati csoport (szintértékek)", list(core.NORMS))
 strike_thr = sb.slider("Áthúzás küszöb", 0.02, 0.5, 0.1, 0.01,
                        help="A négyzet területének mekkora részét kell áthúzó vonalnak fednie.")
 
@@ -38,14 +39,16 @@ if res is None:
     st.stop()
 
 struck = res["strike"] > strike_thr
-ev = core.evaluate(res["labels"], struck, targets)
+ev = core.evaluate(res["labels"], struck, targets, group)
 
-c = st.columns(5)
+c = st.columns(7)
 c[0].metric("Feldolgozott (n)", ev["n"])
 c[1].metric("Találat", ev["hits"])
 c[2].metric("Kihagyás", ev["missed"])
 c[3].metric("Hibás jelölés", ev["wrong"])
 c[4].metric("Pontosság (T%)", f"{ev['accuracy']:.1f}")
+c[5].metric("n szintérték", ev["n_category"] or "–")
+c[6].metric("T% szintérték", ev["accuracy_category"] or "–")
 
 col1, col2 = st.columns(2)
 with col1:
@@ -54,7 +57,8 @@ with col1:
 with col2:
     st.subheader("Kiértékelés")
     show(core.draw_overlay(res["rect"], res["centers"], res["labels"], ev),
-         "zöld = találat, piros = hibás jelölés, sárga = kihagyás, szürke = feldolgozott, nem cél")
+         "zöld = találat, piros = hibás jelölés, sárga = kihagyás, szürke = feldolgozott, nem cél, "
+         "narancs = gyanús sor")
 
 with st.expander("Köztes lépések"):
     c1, c2, c3 = st.columns(3)
